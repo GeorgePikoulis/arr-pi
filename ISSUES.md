@@ -231,4 +231,40 @@ watched live (`watch -n1 'pgrep -af rclone'`) during a manual run would show whe
 genuine shutdown race or something else.
 
 ---
+ 
+## [x] 5. Kuma reported gluetun Down (unhealthy) — RESOLVED (2026-12-18): the home router had been switched to mesh mode, which dropped the WAN
 
+**Seen (2026-12-15):** Kuma alert `[pi-arr gluetun (VPN)] [Down] Container State is unhealthy
+according to its healthcheck`.
+
+**Cause (George's account):** the mesh option on the GL-MT6000 was clicked to see its settings,
+but it switched the router from main router to mesh node, and the WAN dropped. With no internet,
+gluetun's healthcheck could not pass, so the alert was correct and nothing was wrong with gluetun
+or the VPN setup. gluetun's own logs from that window were not reviewed.
+
+**Fix:** the router was switched back to router mode at home. Checked over SSH on 2026-12-16:
+mode `router`, internet reachable, LAN still `10.0.69.1/24`, so gluetun's
+`FIREWALL_OUTBOUND_SUBNETS` needed no change. Tailscale on the router had been left disabled and
+was re-enabled in its GUI. George confirmed all OK on 2026-12-18.
+
+**Next time:** if gluetun goes unhealthy, check that the house has internet before touching the
+VPN. Router notes and the way in through the Pi are in INVENTORY.md → Home network devices.
+
+---
+ 
+## [ ] 6. UpSnap's data is probably not in the nightly backup
+
+**Seen (2026-11-30):** `docker inspect upsnap` shows its data mounted from the host path
+`/data/compose/4/data`. INVENTORY.md had said it was inside the `portainer_data` volume, and
+therefore backed up.
+
+**Why it matters:** the last recorded backup list (2026-07-07) is `/opt/arr`, `/opt/homepage`,
+`/opt/portainer` and the `portainer_data` volume. None of those contains that path, so a restore
+would lose UpSnap's device list and superuser account.
+
+**Where to start:** confirm with `restic ls latest /data/compose/4/data` (same options as in
+INVENTORY.md → Restore). If it is missing, add the path to `/usr/local/sbin/pi-arr-backup.sh`, and
+consider adding `upsnap` to the script's stop list, since its data is a SQLite database. Then
+check that the path shows up in a real snapshot.
+
+---

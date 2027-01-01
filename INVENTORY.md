@@ -1,6 +1,7 @@
 # pi-arr — system inventory
  
-Reference snapshot of the media server as built. Last updated: 2026-10-05.
+Reference snapshot of the media server as built. Last updated: 2027-01-01 (December 2026
+notes; host and Docker versions below are still as read on 2026-10-05).
 Secrets (VPN keys, app passwords/API keys) are intentionally **not** stored here — they
 live in the gluetun environment and each app's config volume.
  
@@ -21,9 +22,45 @@ live in the gluetun environment and each app's config volume.
 ### Networking
 | Item | Value |
 |------|-------|
-| Office LAN (current) | 10.0.1.0/24 — Pi at **10.0.1.59** |
-| Home LAN (after move) | 10.0.69.0/24 |
+| Home LAN | 10.0.69.0/24, gateway `10.0.69.1` (see **Home router** below). The Pi reached other devices on this subnet in December 2026; its own address here isn't recorded yet |
+| Office LAN (before the move) | 10.0.1.0/24 — Pi was at **10.0.1.59** |
 | Tailscale (host-level) | **100.115.36.108** — location-independent; use this for all access |
+ 
+---
+ 
+## Home network devices
+ 
+Not part of this box, but it depends on the router, and the TV box is controlled from it.
+ 
+### Home router — GL.iNet GL-MT6000 (Flint 2)
+- Firmware **4.11.4**, in **router** mode; LAN `10.0.69.1/24` (all read over SSH 2026-12-16).
+- **Don't click the mesh option to browse it.** It switches the router from main router to mesh
+  node straight away. In December 2026 that took down the WAN and remote access, and it needed a
+  visit home to switch back (see ISSUES.md #5). Tailscale on the router was found disabled
+  afterwards and had to be re-enabled in the GUI.
+- **Way back in when the router's own Tailscale is down:** go through the Pi. SSH to the Pi over
+  Tailscale and from there to the router, or tunnel the web GUI with
+  `ssh -L 8443:10.0.69.1:443 george@100.115.36.108` and open `https://localhost:8443`.
+- **Tailscale is GL.iNet's bundled 1.92.5**, deliberately not updated by hand: a manual update can
+  clash with GL's GUI or firmware upgrades, and a failed one would cut remote access.
+- **Scheduled daily 03:00 reboot: disabled 2026-12-16.** It was what kept dropping the TV box.
+- 5 GHz runs at 160 MHz on DFS channels, so after any restart it stays silent for about 65 s
+  while it checks for radar.
+ 
+### Xiaomi TV box (Google TV) — `10.0.69.228`
+- **Wi-Fi drops (diagnosed 2026-12-16):** after the router's 03:00 reboot the other devices
+  rejoined, but the box did not until it was reconnected by hand. Disabling that reboot removes
+  the trigger; a power cut or firmware update could still cause it. It stays on 5 GHz for
+  Jellyfin and YouTube bandwidth. Fallback if it recurs: move 5 GHz to channels 36–48 at 80 MHz
+  (no DFS, so no radar wait).
+- **ADB (set up 2026-12-18):** MiTV Adb debugging and Wireless debugging are on, and `pi-arr` is
+  paired (`adb` is installed on the Pi). Turning on the MiTV toggle reboots the box.
+- **Connect from the Pi:** `adb connect 10.0.69.228:<port>`, with the port shown on the TV's
+  Wireless debugging screen. The port changes on every reboot or toggle. The fixed port **5555 is
+  not verified**; it would be needed, with a DHCP reservation, for Home Assistant control later.
+- **Check playback:** `adb shell dumpsys media_session | grep -E "package=|state=PlaybackState"`
+  (`state=PLAYING(3)` means playing).
+- Leave **OEM unlocking** off; ADB doesn't need it. Never forward an ADB port to the WAN.
  
 ---
  
@@ -127,16 +164,29 @@ resolves to `container:gluetun`) but is the opposite — it blocks creating a *n
  
 ---
  
-## Portainer (standalone container, not a stack)
+## Portainer (own compose file, not a Portainer stack)
  
 | Field | Value |
 |-------|-------|
 | Image | `portainer/portainer-ce:latest` |
-| Run | `docker run` (not a compose stack) |
+| Run | Docker Compose, `/opt/portainer/docker-compose.yml` (moved from a bare `docker run` on 2026-07-07; folder re-confirmed 2026-12-14) |
+| Container name | `portainer`, pinned because the backup script stops it by that name |
+| Network | `network_mode: bridge` (the default Docker bridge, as before the move) |
 | Ports | 8000 (agent tunnel), 9443 (HTTPS UI) |
-| Volume | `portainer_data:/data` + `/var/run/docker.sock` |
+| Volume | `portainer_data:/data` + `/var/run/docker.sock`. The volume is `external: true`, so Compose reuses the existing one instead of creating an empty one |
 | Restart | always |
-| Logging | json-file, `--log-opt max-size=10m --log-opt max-file=3` (set 2026-06-19; standalone container can't take a stack `logging:` block, so the caps are run-flags — re-add them if ever recreated) |
+| Logging | json-file, 10 MB × 3, set in the compose file |
+ 
+**Update (over SSH, not from Portainer's own UI):**
+ 
+```bash
+cd /opt/portainer
+sudo docker compose pull
+sudo docker compose up -d
+sudo docker image prune -f
+```
+ 
+Then `sudo docker compose ps` should show it Up, and the version is at the bottom left of the UI.
  
 ---
  
@@ -445,7 +495,8 @@ user-facing and stay **off** the VPN.
   after. Stay clear of the 04:00 backup window. Compose rebuilds each container from the
   stack definition (compose file + stack env) and only recreates services whose image or
   config changed. This is the one update procedure for **every** container on the box —
-  the only exception is Portainer itself (standalone `docker run`, not a stack).
+  the only exception is Portainer itself (its own compose file in `/opt/portainer`, updated
+  over SSH; see **Portainer**).
   *Supersedes the earlier "per-container Recreate for any app except gluetun" workflow.*
   - **Never use per-container Recreate on a stack-managed container.** It doesn't rebuild
     from the definition — it clones the old container's stored config onto the new image.
@@ -570,9 +621,10 @@ repo yet.
 - `cap_add: NET_RAW`, `cap_drop: ALL` — NET_RAW is for its ping/nmap-based device status
   checks, not for sending the wake packet itself.
 - Volume: `./data:/app/pb_data` (relative path). Deployed through Portainer's web editor, so
-  this lands under Portainer's own stack directory inside the `portainer_data` volume
-  (`compose/<id>/data`) — **already covered by the existing restic backup of the whole
-  `portainer_data` volume** (see Backups → What's captured); no backup script change needed.
+  Portainer resolved it to the **host** path `/data/compose/4/data` (read from `docker inspect
+  upsnap`, 2026-11-30), **not** inside the `portainer_data` volume as this file used to say. That
+  path is outside everything in the backup list, so **UpSnap's data is probably not backed up**.
+  Open item: ISSUES.md #6.
 - Env: `TZ=Europe/Athens`. `UPSNAP_HTTP_LISTEN` left unset — defaults to `0.0.0.0:8090`
   (baked into the image).
 - Exposed on the tailnet: `sudo tailscale serve --bg http://localhost:8090` →
@@ -622,8 +674,8 @@ Chose compose-level `logging:` over `/etc/docker/daemon.json` deliberately — s
       max-size: "10m"
       max-file: "3"
   ```
-- **Portainer (standalone):** can't take a stack `logging:` block, so the same caps are
-  `docker run` flags (`--log-opt max-size=10m --log-opt max-file=3`) — see the Portainer table.
+- **Portainer:** same caps, in the `logging:` block of its own compose file
+  (`/opt/portainer/docker-compose.yml`) — see the Portainer table.
 - Result: all 14 containers across `media`/`monitoring`/`dashboard` cap at 10 MB × 3 = 30 MB
   each (~420 MB worst case). **`upsnap` (added 2026-09-10) is not yet on this scheme** — see
   its known-gap note above; treat the 14-container figure as not yet including it.
@@ -710,10 +762,11 @@ daemon). Roadmap item #1; restore verified to scratch and over live.
   added explicitly to the script's path list or it wouldn't be captured. `--group-by host`
   retention absorbs the changed path-set automatically. YAML-only (no DB), so it does **not** join
   the pre-backup container-stop list — safe to snapshot live.
+- `/opt/portainer` — Portainer's own compose file. Added 2026-07-07 and confirmed in a snapshot
+  that day.
 - `/var/lib/docker/volumes/portainer_data/_data` — the Portainer volume, which holds the
-  **stack definitions** at `compose/<id>/docker-compose.yml`, and, for any stack whose volumes
-  use relative paths deployed through Portainer's web editor (e.g. `upsnap`'s
-  `./data:/app/pb_data`), **those bind-mounted volumes too** — they live under this same tree.
+  **stack definitions** at `compose/<id>/docker-compose.yml`. It does **not** hold the data of
+  stacks that use relative paths: `upsnap`'s `./data` is on the host at `/data/compose/4/data`.
   Because the compose was pasted into Portainer's editor, the gluetun **WireGuard secret is
   inline in there** — this is the crown jewel. `/opt/arr` + these compose files rebuild the box
   on a fresh Portainer without needing Portainer's own DB.
@@ -727,9 +780,8 @@ daemon). Roadmap item #1; restore verified to scratch and over live.
 - For a mid-write-safe snapshot the script **stops the eight app containers** (bazarr,
   qbittorrent, sonarr, radarr, prowlarr, jellyfin, jellyseerr, portainer), backs up, then
   restarts them. **gluetun is left running** — it has no DB and must never cycle (kill switch
-  stays up; apps rejoin its namespace on restart). `upsnap` is **not** on this stop list (not
-  a SQLite-on-bind-mount app in the same way; PocketBase's SQLite file is captured live via the
-  whole-volume backup above, same treatment as Homepage's YAML). Downtime ≈ 30–60 s. A `trap`
+  stays up; apps rejoin its namespace on restart). `upsnap` is **not** on this stop list,
+  and its data is probably not captured at all (see ISSUES.md #6). Downtime ≈ 30–60 s. A `trap`
   guarantees the apps restart even if the backup fails or the job is killed.
 - Retention (run after restart; repo-only, no downtime): `forget --group-by host
   --keep-daily 7 --keep-weekly 4 --keep-monthly 12 --prune`. `--group-by host` keeps all
@@ -788,12 +840,12 @@ the VPN is running). Recreate the two stacks from the restored compose files, re
 /opt/arr/{gluetun,qbittorrent,prowlarr,sonarr,radarr,bazarr,jellyfin,jellyseerr}
 /opt/scrutiny/{config,influxdb}                    # config/ holds scrutiny.yaml (notify config, 600)
 /opt/uptime-kuma                                   # Uptime Kuma data (SQLite kuma.db + history)
+/opt/portainer/docker-compose.yml                  # Portainer's own compose file (its data is the portainer_data volume)
 /opt/homepage                                      # Homepage dashboard config (widgets.yaml, services.yaml; owned 1000:1000)
 /opt/wud                                           # WUD state store (regenerable; deliberately outside the backup set)
  
 # upsnap's own data (PocketBase DB: device list, MAC/IP/netmask, superuser account) lives
-# under the portainer_data volume, not /opt — see Stack: upsnap and Backups → What's captured
-# /var/lib/docker/volumes/portainer_data/_data/compose/<id>/data
+# on the host at /data/compose/4/data, not /opt and not the portainer_data volume (ISSUES.md #6)
  
 # off-box backup machinery (host-level)
 /usr/local/sbin/pi-arr-backup.sh                   # backup wrapper (root, 700)
