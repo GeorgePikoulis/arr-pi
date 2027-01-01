@@ -1,6 +1,6 @@
 # pi-arr — system inventory
  
-Reference snapshot of the media server as built. Last updated: 2026-09-21.
+Reference snapshot of the media server as built. Last updated: 2026-10-05.
 Secrets (VPN keys, app passwords/API keys) are intentionally **not** stored here — they
 live in the gluetun environment and each app's config volume.
  
@@ -12,10 +12,10 @@ live in the gluetun environment and each app's config volume.
 |------|-------|
 | Device | Raspberry Pi 5, 8 GB RAM, active cooling + official M.2 HAT+ |
 | Storage | Single NVMe — Micron MTFDKCD512QGN-1BN1AABLA, ~477 GiB. Holds OS **and** all data. No second disk. **QLC NAND, DRAM-less (HMB)** (Micron 2500-family, 232-layer QLC) — value drive: write speed/endurance degrade as it fills (pSLC cache shrinks), so keep extra free headroom. |
-| OS | Raspberry Pi OS Lite (**trixie** / Debian 13, 64-bit / aarch64), point release **13.6**. Kernel `linux-image-rpi-2712` **1:6.18.39-1+rpt1** (2026-09-07). NB: this row previously read *Bookworm, kernel 6.12.75* and had gone stale unnoticed — verify against `uname -r` and the apt sources rather than trusting it. |
+| OS | Raspberry Pi OS Lite (**trixie** / Debian 13, 64-bit / aarch64), point release **13.7**. Kernel `linux-image-rpi-2712` **1:6.18.50-1+rpt1**, running `6.18.50+rpt-rpi-2712` (verified 2026-10-05). NB: this row has gone stale unnoticed twice — it once read *Bookworm, kernel 6.12.75*, and 13.6 / 6.18.39 outlived the 2026-09-14 and 09-21 `apt upgrade` runs that replaced them. Verify against `uname -r`, `/etc/debian_version` and `dpkg-query -W` rather than trusting it. |
 | Hostname | `pi-arr` |
 | Primary user | `george` (UID 1000, GID 1000) |
-| Boot | NVMe-first (`BOOT_ORDER=0xf461` — verified intact after the 2026-09-07 bootloader update). `rpi-eeprom` **28.30-1**. Pi 5 uses **A/B EEPROM updates**: the new image is written to the *uncommitted* partition and committed only once fully written and verified, so an interrupted or power-lost bootloader update cannot brick the boot path (Pi 5 / CM5 only — no such protection on a Pi 4). |
+| Boot | NVMe-first (`BOOT_ORDER=0xf461` — verified intact 2026-10-05). Release channel **`default`** (`FIRMWARE_RELEASE_STATUS="default"` in `/etc/default/rpi-eeprom-update`); `rpi-eeprom-update.service` enabled. Package `rpi-eeprom` **28.33-1**. **Running bootloader: the 2026-05-26 build** (`CURRENT: Tue May 26 15:01:25 UTC 2026` — the image promoted to `default` on 2026-05-27). The package's `default` image is newer (**2026-09-25**) and is **not applied** — pending a decision; as of 2026-10-05 no published release note describes it. Package version ≠ running bootloader: read `CURRENT` from `sudo rpi-eeprom-update`, not the package version (see Host OS & package updates → Bootloader). Pi 5 uses **A/B EEPROM updates**: the new image is written to the *uncommitted* partition and committed only once fully written and verified, so an interrupted or power-lost bootloader update cannot brick the boot path (Pi 5 / CM5 only — no such protection on a Pi 4). |
 | Timezone | Europe/Athens (host clock was found on `Europe/London` 2026-06-19 and corrected with `timedatectl set-timezone Europe/Athens`; UTC instant was always correct, only display/stamping was off) |
  
 ### Networking
@@ -31,9 +31,9 @@ live in the gluetun environment and each app's config volume.
  
 - **Docker Engine** — installed via the get.docker.com convenience script, then kept current
   from the `download.docker.com` trixie repo. `george` added to the `docker` group.
-  Versions as of 2026-09-07: `docker-ce` / `docker-ce-cli` **5:29.8.0**, `containerd.io`
-  **2.3.4**, `docker-compose-plugin` **5.5.1**, `docker-buildx-plugin` **0.37.0**,
-  `docker-model-plugin` **1.2.6**.
+  Versions as of 2026-10-05 (read back with `dpkg-query -W`): `docker-ce` / `docker-ce-cli` /
+  `docker-ce-rootless-extras` **5:29.8.2**, `containerd.io` **2.3.6**, `docker-compose-plugin`
+  **5.6.0**, `docker-buildx-plugin` **0.37.1**, `docker-model-plugin` **1.2.6**.
 - **Tailscale** — installed on the host (not containerized).
 - **restic + rclone** — host binaries for the off-box config backup (see **Backups** below).
   Deliberately not containerized, so the backup survives a wedged Docker daemon.
@@ -51,7 +51,12 @@ live in the gluetun environment and each app's config volume.
 Staged upgrade procedure, established 2026-09-07 (trixie 13.5 → 13.6; 92 packages including
 Docker, kernel and bootloader). Run everything inside `tmux`; stay clear of the 04:00 backup
 window and the 06:30 WUD scan. Capture a baseline first (`df -h /`, `uname -r`, `docker version`,
-`sudo rpi-eeprom-config`, last backup's journal, all Kuma monitors green).
+`sudo rpi-eeprom-config`, last backup's journal, all Kuma monitors green). **Afterwards, read the
+versions back and update the Host and Docker rows** (`uname -r`, `cat /etc/debian_version`,
+`dpkg-query -W` on the kernel, `rpi-eeprom` and the Docker packages) — the 2026-09-14 and 09-21
+`apt upgrade -y` runs went unrecorded and left this file a kernel, a point release, a bootloader
+package and several Docker packages behind until 2026-10-05. `/var/log/apt/history.log*` is the
+ground truth for when a run happened and who ran it.
  
 Split into three separate `apt install --only-upgrade <explicit list>` passes, verifying between
 each. Explicit lists mean **no `apt-mark hold` state** to set and later forget to clear.
@@ -64,12 +69,14 @@ each. Explicit lists mean **no `apt-mark hold` state** to set and later forget t
    reconnect over Tailscale before going further.
 2. **Docker second.** `docker-ce`'s postinst restarts `dockerd`, which stops and restarts
    **every** container in daemon-chosen order — `depends_on: service_healthy` is Compose-only
-   and is **not** honoured on a daemon restart. **Stop the media / monitoring / dashboard stacks
-   first** (SQLite everywhere: the arr apps, Kuma, Seerr); leave Portainer running, it's how you
-   bring them back. Upgrade all seven packages in one pass (`docker-ce`, `docker-ce-cli`,
-   `docker-ce-rootless-extras`, `containerd.io`, `docker-buildx-plugin`,
-   `docker-compose-plugin`, `docker-model-plugin`). Bring **media up at stack level** so gluetun
-   is ordered first, then monitoring, then dashboard. Kill-switch check without reintroducing the
+   and is **not** honoured on a daemon restart. **Stop the media / monitoring / dashboard / upsnap
+   stacks first** (SQLite everywhere: the arr apps, Kuma, Seerr, UpSnap's PocketBase — `upsnap`
+   added to this list 2026-10-05; the procedure predates it); leave Portainer running, it's how
+   you bring them back. Upgrade whichever of the seven Docker packages are upgradable, in one
+   explicit pass (`docker-ce`, `docker-ce-cli`, `docker-ce-rootless-extras`, `containerd.io`,
+   `docker-buildx-plugin`, `docker-compose-plugin`, `docker-model-plugin`) — not every release
+   touches all seven (2026-10-05 was five). Bring **media up at stack level** so gluetun is
+   ordered first, then monitoring, then dashboard, then upsnap. Kill-switch check without reintroducing the
    deleted `curlimages/curl` image: `docker logs gluetun | tail -30` — gluetun prints its
    assigned public IP on connect.
 3. **Everything else last** (`apt upgrade`), incl. kernel and `rpi-eeprom`. Stop the stacks
@@ -77,14 +84,30 @@ each. Explicit lists mean **no `apt-mark hold` state** to set and later forget t
    `restart: unless-stopped` — that's what gives controlled Compose bring-up instead of
    auto-start in daemon order. Read `apt upgrade -s` before running; if anything is "kept back",
    inspect `apt full-upgrade -s` and read the removal list before reaching for it.
-**Bootloader / EEPROM.** Installing `rpi-eeprom` only *stages* the image; it is flashed at the
-next boot. Before rebooting, `sudo rpi-eeprom-update` reports what's pending and
-`sudo rpi-eeprom-update -r` removes the staged files and **cancels** it — the escape hatch if
-you'd rather take the kernel alone first. `rpi-eeprom-update` **migrates the existing config by
-default**, so `BOOT_ORDER` carries over; `-d` is the flag that would replace it with stock
-defaults — don't use it. Post-reboot checks: `uname -r`, `sudo rpi-eeprom-config` (BOOT_ORDER
-still `0xf461`), `sudo rpi-eeprom-update` (now reads up to date), `findmnt /` (still on NVMe).
-See also Host → Boot for the Pi 5 A/B protection.
+**Bootloader / EEPROM — installing the package is not updating the bootloader.** The
+`rpi-eeprom` package carries the images; whether one is written to the EEPROM is a separate
+event. Observed on this box:
+- **2026-09-07** write-up: installing `rpi-eeprom` *staged* the image and the next boot flashed
+  it, with `sudo rpi-eeprom-update -r` to cancel the staged update before rebooting.
+- **2026-10-05 — that did not repeat.** Installing `rpi-eeprom` 28.33-1 and rebooting left
+  `CURRENT` on the 2026-05-26 build, although the package's `default` image is 2026-09-25 and
+  `rpi-eeprom-update.service` is enabled. Run by hand, `sudo rpi-eeprom-update` reported
+  `update available` and prompted `Install the update now? [y/N]`, warning that the EEPROM
+  would be written **immediately** — not staged for the next boot. The default N wrote nothing.
+- **Mechanism not pinned down yet** — why the 09-07 behaviour didn't repeat. Start with
+  `systemctl cat rpi-eeprom-update.service` (what it runs at boot) before relying on either.
+  Until then the y/N prompt *is* the decision point: find the image's date in the release notes
+  first (on `default`, look for a "Promote … to the default release" entry) and don't answer y
+  for an image no note describes. `-r` cancels a *staged* update; it is not a safety net for
+  the immediate-write prompt.
+- `sudo rpi-eeprom-update` is **interactive** when an update is available — run it on its own,
+  not inside a pasted multi-line block, where a following line could land on the prompt.
+
+`rpi-eeprom-update` **migrates the existing config by default**, so `BOOT_ORDER` carries over;
+`-d` is the flag that would replace it with stock defaults — don't use it. Post-reboot checks:
+`uname -r`, `sudo rpi-eeprom-config` (BOOT_ORDER still `0xf461`), `sudo rpi-eeprom-update`
+(`CURRENT` is the bootloader actually running — after a package-only install it will *not*
+read up to date), `findmnt /` (still on NVMe). See also Host → Boot for the Pi 5 A/B protection.
  
 **Reading `apt update` output — two benign lines.** `Err:`/`Ign:` on a `Packages.diff/Index`
 ("Need N compressed bytes, but limit is M") is apt's pdiff size guard: the accumulated diffs
@@ -379,7 +402,16 @@ user-facing and stay **off** the VPN.
 - Image: `ghcr.io/getwud/wud:latest` (arm64 supported). Added 2026-07-07 (roadmap #5).
   **Notify-only by construction:** the SMTP trigger is the only trigger defined — no update
   triggers exist, so WUD cannot recreate containers. Updates are performed deliberately in
-  Portainer (workflow below).
+  Portainer, at stack level (workflow below).
+- **Running version: 9.3.0** (updated 2026-10-05; image built 2026-10-04, revision
+  `fe4ca73`). Read the version from the image, **not** the UI footer:
+  `docker image inspect ghcr.io/getwud/wud:latest --format '{{index .Config.Labels "org.opencontainers.image.version"}}'`,
+  or match digests with `docker buildx imagetools inspect ghcr.io/getwud/wud:<version>`.
+  **Footer currently shows v9.0.2 — known stale, cosmetic.** This container was created by
+  a per-container Recreate, which carried the old `WUD_VERSION=9.0.2` over the image's
+  `9.3.0` (see the update workflow below). It clears the next time Compose recreates `wud`
+  (the next stack-level update that brings a new WUD image). To clear it sooner, remove the
+  `wud` container and update the `monitoring` stack; state lives in `/opt/wud` and survives.
 - Port **3002:3000** (host 3000 is Homepage's; WUD's internal port stays 3000). **Auth is now
   mandatory (upstream breaking change, hit 2026-09-14 on the 8.4.0→9.0.2 jump)** — WUD now
   hard-exits at boot if no admin user exists, rather than starting with anonymous UI access.
@@ -392,9 +424,10 @@ user-facing and stay **off** the VPN.
   not the API) and `/opt/wud:/store` (state store, so a recreate doesn't re-announce every
   already-known update). `TZ=Europe/Athens`, `restart: unless-stopped`, shared log cap.
 - **Watcher:** the default `local` socket watcher, `WUD_WATCHER_LOCAL_CRON=30 6 * * *`
-  (daily 06:30 Athens — clear of the 04:00 backup window). All 15 containers watched
-  (WATCHBYDEFAULT). **Digest watching is automatic:** WUD enables it by default for
-  non-semver tags, and everything here runs `:latest` — no labels needed on any container.
+  (daily 06:30 Athens — clear of the 04:00 backup window). All 16 containers watched
+  (WATCHBYDEFAULT; 16 since UpSnap joined). **Digest watching is automatic:** WUD enables
+  it by default for non-semver tags, and everything here runs `:latest` — no labels needed
+  on any container.
   Consequence: detection reports "new digest," not a version delta — read the project's
   release notes for what changed. Daily cadence keeps registry pull-API quota pressure
   negligible (most images are lscr.io/ghcr.io; only ~5 on Docker Hub).
@@ -406,20 +439,41 @@ user-facing and stay **off** the VPN.
   stack env (`WUD_GMAIL_USER/PASS/TO`) — same pattern as the Homepage `HOMEPAGE_VAR_*`
   secrets, keeping the app password out of the YAML. It's the shared Gmail app password —
   the **fourth on-box copy**; see the auth map.
-- **Update workflow:** email / Homepage tile → WUD UI (`:3002`) to see what's pending →
-  **any app except gluetun:** Portainer → the container → **Recreate** with "Re-pull image"
-  (namespace apps rejoin gluetun's running namespace, same as after the nightly backup
-  restarts); confirm the Kuma monitor green after. **gluetun: never the per-container
-  recreate** — attended **stack-level** update only (Stacks → media → update with re-pull),
-  so `depends_on: service_healthy` governs ordering; verify the kill switch after (exit IP
-  still AirVPN). NB a stack-level re-pull updates *every* service in that stack with a
-  newer image, not just the one you came for.
+- **Update workflow — stack-level only (corrected 2026-10-05):** email / Homepage tile →
+  WUD UI (`:3002`) to see what's pending → Portainer → **Stacks → the container's stack →
+  Update the stack** with **Re-pull image** on → confirm the relevant Kuma monitors green
+  after. Stay clear of the 04:00 backup window. Compose rebuilds each container from the
+  stack definition (compose file + stack env) and only recreates services whose image or
+  config changed. This is the one update procedure for **every** container on the box —
+  the only exception is Portainer itself (standalone `docker run`, not a stack).
+  *Supersedes the earlier "per-container Recreate for any app except gluetun" workflow.*
+  - **Never use per-container Recreate on a stack-managed container.** It doesn't rebuild
+    from the definition — it clones the old container's stored config onto the new image.
+    Docker stores an image's built-in `ENV` defaults in the container's config, merged with
+    yours and indistinguishable from them, so Recreate re-sends the *old* image's defaults
+    as explicit settings and they override the new image's. Confirmed 2026-10-05: WUD came
+    up on the 9.3.0 image (`org.opencontainers.image.version=9.3.0`, image `ENV`
+    `WUD_VERSION=9.3.0`) but with `WUD_VERSION=9.0.2` in the container. Cosmetic there; on
+    an image that changes a functional default (`PATH`, an app path) it could break the
+    app. Same class of problem as ISSUES.md #3, where Recreate sends a hostname you never
+    set and fails outright on the five VPN-namespace apps. Upstream treats it as by design
+    (portainer/portainer#2952 — reframed as a feature request and closed), so there's no
+    fix to wait for.
+  - **A stack re-pull updates *every* service in that stack with a newer image**, not just
+    the one you came for. For `media` that includes **gluetun** whenever a new gluetun
+    image exists: `depends_on: service_healthy` governs ordering, expect the five namespace
+    apps to blip red together in Kuma (the normal gluetun-drop signature), and verify the
+    kill switch after (`docker logs gluetun | tail -30` → assigned public IP still AirVPN).
+    Optional refinement: pin gluetun to a version tag so a re-pull can never cycle it by
+    surprise and a gluetun upgrade becomes an explicit tag edit.
 - **Rollback:** the restic backup reverts *config only* — it cannot roll back an image
   (`:latest` still resolves to the new one after a restore). Image rollback = pin the
-  previous version tag and redeploy, or recreate against the old image ID while it's
-  still on disk un-pruned.
+  previous version tag in the stack's compose and update the stack. (The former
+  alternative — recreating against the old image ID while still on disk — went through
+  per-container Recreate and is retired with it.)
 - Clearing is automatic: on the next scan the running digest matches latest and the
-  pending count drops — no acknowledge step.
+  pending count drops — no acknowledge step. **Watch now** in the WUD UI forces the scan
+  instead of waiting for 06:30.
 - **Blind spot banked (2026-07-08):** digest watching detects *new* digests — it cannot detect
   a repo that has gone quiet because the project **moved or was renamed**. `fallenbagel/jellyseerr`
   froze when Jellyseerr merged into Seerr, and WUD reported nothing wrong for weeks — the exact
