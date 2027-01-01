@@ -121,16 +121,29 @@ monitoring/updates counts). Deployed into the `monitoring` stack.
   (`30 6 * * *`, clear of the 04:00 backup window) keeps registry pull-API quota pressure
   negligible. Pinning to version tags (this item's original "alternative / stronger")
   stays open as a future refinement if semantic version deltas ever matter.
-- **The update workflow (what #5 exists to enable):** email / Homepage tile → WUD UI for
-  what's pending → **any app except gluetun:** Portainer per-container **Recreate** with
-  re-pull (namespace apps rejoin gluetun's running namespace, as after the nightly backup);
-  Kuma green = came back healthy. **gluetun: never per-container** — attended stack-level
-  update only (Compose ordering via `depends_on: service_healthy`), kill switch verified
-  after (exit IP still AirVPN).
+- **The update workflow (what #5 exists to enable) — corrected 2026-10-05: stack-level
+  only.** Email / Homepage tile → WUD UI for what's pending → Portainer → **Stacks → the
+  container's stack → Update the stack** with re-pull → Kuma green = came back healthy.
+  Compose rebuilds from the stack definition and recreates only the services whose image
+  or config changed. For `media` that includes gluetun whenever a newer gluetun image
+  exists (Compose ordering via `depends_on: service_healthy`), so expect the five namespace
+  apps to blip red together and verify the kill switch after (exit IP still AirVPN).
+  - **Why the original workflow was wrong:** it said per-container **Recreate** with re-pull
+    for any app except gluetun. Recreate clones the old container's stored config, and
+    Docker stores the image's built-in `ENV` defaults in that config indistinguishably from
+    yours, so the *old* image's defaults silently override the new image's. Caught when
+    WUD's 9.3.0 image came up reporting `WUD_VERSION=9.0.2`. It's the same class of problem
+    as ISSUES.md #3, where Recreate fails outright on the VPN-namespace apps. Upstream
+    treats it as by design (portainer/portainer#2952), so there's no fix to wait for. Full
+    detail in INVENTORY.md → **Stack: `monitoring`** (WUD).
+  - The pinning refinement above has a natural first candidate: **gluetun**. Pinned, a stack
+    re-pull can never cycle the kill switch by surprise, and a gluetun upgrade becomes an
+    explicit tag edit.
 - **Rollback reality, banked:** the restic backup reverts *config only* — it cannot roll
   back an image (after a restore, `:latest` still points at the new one). Image rollback =
-  pin the previous version tag and redeploy, or recreate against the old image ID while
-  it's still on disk un-pruned.
+  pin the previous version tag in the stack's compose and update the stack. (The former
+  "recreate against the old image ID" route went through per-container Recreate and is
+  retired with it.)
  
 Verified: all 15 containers visible in WUD's UI; manual trigger run → email **landed in the
 inbox** (delivery confirmed, not just the UI saying it ran); Homepage tile shows live counts
